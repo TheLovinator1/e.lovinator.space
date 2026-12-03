@@ -21,6 +21,7 @@ from e.twitter import contains_emoji
 from e.twitter import convert_urls_to_links
 from e.twitter import describe_video_quality
 from e.twitter import get_client_ip
+from e.twitter import get_media_status
 from e.twitter import is_discord_client
 from e.twitter import select_video_rendition
 
@@ -441,6 +442,120 @@ def test_tweet_page_renders_footer_in_og_and_component(monkeypatch: pytest.Monke
     components: list[dict[str, Any]] = payload["component"]["components"]
     assert components[0]["content"].startswith("## [Some User (@someuser)](https://x.com/someuser/status/123)")
     assert any(component.get("content") == footer for component in components)
+
+
+def make_photo(url: str) -> dict[str, Any]:
+    """Return an fxtwitter-style photo object."""
+    return {"type": "photo", "id": "1", "url": url, "width": 100, "height": 100}
+
+
+def test_media_status_prefers_own_media() -> None:
+    """A tweet with its own media ignores anything it quotes or replies to."""
+    status: dict[str, Any] = {
+        "id": "123",
+        "media": {"photos": [make_photo("https://example.com/own.jpg")]},
+        "quote": {
+            "type": "status",
+            "media": {"photos": [make_photo("https://example.com/quote.jpg")]},
+        },
+        "replying_to": {"status": "456"},
+    }
+
+    assert get_media_status(status) is status
+
+
+def test_media_status_uses_quoted_media() -> None:
+    """A quote tweet without media shows the quoted tweet's images."""
+    quote: dict[str, Any] = {
+        "type": "status",
+        "id": "456",
+        "media": {"photos": [make_photo("https://example.com/quote.jpg")]},
+    }
+    status: dict[str, Any] = {"id": "123", "media": {}, "quote": quote}
+
+    assert get_media_status(status) is quote
+
+
+def test_media_status_ignores_quote_without_media() -> None:
+    """A quote tombstone or text-only quote does not replace the original status."""
+    status: dict[str, Any] = {
+        "id": "123",
+        "media": {},
+        "quote": {"type": "status", "id": "456", "media": {}},
+        "replying_to": None,
+    }
+
+    assert get_media_status(status) is status
+
+
+def test_quote_tweet_page_shows_quoted_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The OG metadata and Component Embed use the quoted tweet's image."""
+    monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
+    cache_file: Path = twitter_module.tweet_cache_path("123")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(
+        json.dumps({
+            "status": {
+                "id": "123",
+                "text": "look at this",
+                "created_timestamp": 1796329083,
+                "media": {},
+                "quote": {
+                    "type": "status",
+                    "id": "456",
+                    "text": "original",
+                    "author": {"screen_name": "originaluser", "name": "Original"},
+                    "media": {"photos": [make_photo("https://example.com/quoted.jpg")]},
+                },
+            },
+            "author": {"id": "1", "name": "Some User", "screen_name": "someuser"},
+        }),
+        encoding="utf-8",
+    )
+    client: TestClient[Litestar] = TestClient(app=app)
+
+    response: Response = client.get("/someuser/status/123", headers={"x-forwarded-for": "127.0.0.1"})
+
+    assert response.status_code == 200
+    assert '<meta property="og:image" content="https://example.com/quoted.jpg">' in response.text
+    assert "https://example.com/quoted.jpg" in response.text
+
+
+def test_reply_tweet_page_shows_parent_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A reply without media falls back to the tweet it replies to."""
+    monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
+    parent_cache: Path = twitter_module.tweet_cache_path("456")
+    parent_cache.parent.mkdir(parents=True, exist_ok=True)
+    parent_cache.write_text(
+        json.dumps({
+            "status": {
+                "id": "456",
+                "text": "original",
+                "media": {"photos": [make_photo("https://example.com/parent.jpg")]},
+            },
+            "author": {"id": "2", "name": "Parent User", "screen_name": "parentuser"},
+        }),
+        encoding="utf-8",
+    )
+    reply_cache: Path = twitter_module.tweet_cache_path("123")
+    reply_cache.write_text(
+        json.dumps({
+            "status": {
+                "id": "123",
+                "text": "replying",
+                "replying_to": {"screen_name": "parentuser", "status": "456"},
+                "media": {},
+            },
+            "author": {"id": "1", "name": "Some User", "screen_name": "someuser"},
+        }),
+        encoding="utf-8",
+    )
+    client: TestClient[Litestar] = TestClient(app=app)
+
+    response: Response = client.get("/someuser/status/123", headers={"x-forwarded-for": "127.0.0.1"})
+
+    assert response.status_code == 200
+    assert '<meta property="og:image" content="https://example.com/parent.jpg">' in response.text
 
 
 def test_get_client_ip_headers() -> None:

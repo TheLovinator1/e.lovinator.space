@@ -755,6 +755,50 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
     return payload
 
 
+def _has_renderable_media(status: dict[str, Any]) -> bool:
+    """Return whether a status has photos or videos that the embed can show."""
+    media: Any = status.get("media")
+    return isinstance(media, dict) and bool(media.get("photos") or media.get("videos"))
+
+
+def get_media_status(status: dict[str, Any]) -> dict[str, Any]:
+    """Return the status whose media should be shown for an embed.
+
+    A tweet that only quotes or replies to an image post has no media of its own.
+    Showing the quoted or replied-to post's media keeps the embed from losing the
+    picture that the tweet is about.
+
+    Args:
+        status: The status being embedded.
+
+    Returns:
+        The original status when it has media, otherwise the quoted status or the
+        status it is replying to when that one has media. The original status is
+        returned when nothing usable is found.
+    """
+    if _has_renderable_media(status):
+        return status
+
+    quote: Any = status.get("quote")
+    if isinstance(quote, dict) and quote.get("type") == "status" and _has_renderable_media(quote):
+        return quote
+
+    replying_to: Any = status.get("replying_to")
+    if isinstance(replying_to, dict):
+        parent_id: str = str(replying_to.get("status") or "")
+        if parent_id.isdigit() and parent_id != str(status.get("id") or ""):
+            try:
+                parent_json: dict[str, Any] = get_tweet(parent_id)
+            except (niquests.HTTPError, TypeError) as e:
+                logger.warning(f"Could not fetch media from parent tweet {parent_id}: {e}")
+            else:
+                parent_status: Any = parent_json.get("status")
+                if isinstance(parent_status, dict) and _has_renderable_media(parent_status):
+                    return parent_status
+
+    return status
+
+
 def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str, Any]:  # ruff: ignore[too-many-locals]
     """Generates the bulletproof Mastodon Status JSON, ensuring no missing fields crash the parser.
 
@@ -834,7 +878,7 @@ def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str,
         "poll": None,
     }
 
-    media: dict[str, Any] = status.get("media") or {}
+    media: dict[str, Any] = get_media_status(status).get("media") or {}
     if photos := media.get("photos"):
         for photo in photos:
             photo_url = str(photo.get("url") or "")
@@ -915,7 +959,7 @@ async def twitter(  # ruff: ignore[too-many-locals]
 
     status: dict[str, Any] = json_data.get("status") or {}
     author: dict[str, Any] = json_data.get("author") or {}
-    media: dict[str, Any] = status.get("media") or {}
+    media: dict[str, Any] = get_media_status(status).get("media") or {}
 
     # Lock everything exactly to API screen_name so JSON & HTML match perfectly
     screen_name: str = str(author.get("screen_name") or username)
