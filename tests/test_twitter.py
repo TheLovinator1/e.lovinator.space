@@ -403,7 +403,9 @@ def test_component_embed_renders_quoted_tweet_with_media() -> None:
     contents: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
     assert any("Reactor (@reactor)" in content for content in contents)
     assert any("Original Artist (@originalartist)" in content for content in contents)
-    assert any("> the original drawing" in content for content in contents)
+    quoted_content: str = next(content for content in contents if "the original drawing" in content)
+    assert quoted_content.startswith("## [Original Artist (@originalartist)]")
+    assert "\n\nthe original drawing" in quoted_content
 
     galleries = [component for component in components if component.get("type") == 12]
     assert any(item["media"]["url"] == "https://example.com/art.jpg" for gallery in galleries for item in gallery["items"])
@@ -648,7 +650,9 @@ def test_quote_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, 
 
     components = get_component_embed(response.text)["component"]["components"]
     texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
-    assert any("> original" in text for text in texts)
+    quoted: str = next(text for text in texts if "Original (@originaluser)" in text)
+    assert quoted.startswith("## [Original (@originaluser)]")
+    assert "\n\noriginal" in quoted
 
 
 def test_reply_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -694,7 +698,9 @@ def test_reply_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, 
 
     components = get_component_embed(response.text)["component"]["components"]
     texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
-    assert any("> original" in text for text in texts)
+    quoted: str = next(text for text in texts if "Parent User (@parentuser)" in text)
+    assert quoted.startswith("## [Parent User (@parentuser)]")
+    assert "\n\noriginal" in quoted
 
 
 def test_get_client_ip_headers() -> None:

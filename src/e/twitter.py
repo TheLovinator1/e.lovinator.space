@@ -893,9 +893,9 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
             })
 
         if quoted:
-            quoted_content: str = f"> {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+            quoted_content: str = f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
             if quoted_text:
-                quoted_content += f"\n>\n> {quoted_text.replace(chr(10), chr(10) + '> ')}"
+                quoted_content += f"\n\n{quoted_text}"
             components.extend(({"type": 14}, {"type": 10, "content": quoted_content}))
             if quoted_media_items:
                 components.append({
