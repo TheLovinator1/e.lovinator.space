@@ -21,7 +21,7 @@ from e.twitter import contains_emoji
 from e.twitter import convert_urls_to_links
 from e.twitter import describe_video_quality
 from e.twitter import get_client_ip
-from e.twitter import get_media_status
+from e.twitter import get_original_tweet
 from e.twitter import is_discord_client
 from e.twitter import select_video_rendition
 
@@ -378,6 +378,37 @@ def test_component_embed_renders_separator_and_quality_warning() -> None:
     assert separator_index < warning_index
 
 
+def test_component_embed_renders_quoted_tweet_with_media() -> None:
+    """A quote or reply includes both tweets and both media galleries."""
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "the original drawing",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "images": [make_photo("https://example.com/art.jpg")],
+        "video": None,
+    }
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="",
+        username="reactor",
+        images=[],
+        video=None,
+        tweet_url="https://x.com/reactor/status/123",
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    contents: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
+    assert any("Reactor (@reactor)" in content for content in contents)
+    assert any("Original Artist (@originalartist)" in content for content in contents)
+    assert any("> the original drawing" in content for content in contents)
+
+    galleries = [component for component in components if component.get("type") == 12]
+    assert any(item["media"]["url"] == "https://example.com/art.jpg" for gallery in galleries for item in gallery["items"])
+
+
 def test_component_embed_links_full_name_without_emoji() -> None:
     """A plain display name is clickable and points to the tweet."""
     tweet_url: str = "https://x.com/someuser/status/123"
@@ -500,47 +531,87 @@ def make_photo(url: str) -> dict[str, Any]:
     return {"type": "photo", "id": "1", "url": url, "width": 100, "height": 100}
 
 
-def test_media_status_prefers_own_media() -> None:
-    """A tweet with its own media ignores anything it quotes or replies to."""
-    status: dict[str, Any] = {
-        "id": "123",
-        "media": {"photos": [make_photo("https://example.com/own.jpg")]},
-        "quote": {
-            "type": "status",
-            "media": {"photos": [make_photo("https://example.com/quote.jpg")]},
-        },
-        "replying_to": {"status": "456"},
+def get_component_embed(html_text: str) -> dict[str, Any]:
+    """Return the Discord Component Embed JSON embedded in a page."""
+    script: re.Match[str] | None = re.search(
+        r'<script id="discord:component-embed" type="application/json">(.*?)</script>',
+        html_text,
+        re.DOTALL,
+    )
+    assert script is not None
+    return json.loads(script.group(1))
+
+
+def test_original_tweet_keeps_own_status() -> None:
+    """A standalone tweet is displayed as-is."""
+    data: dict[str, Any] = {
+        "status": {"id": "123", "text": "hello"},
+        "author": {"screen_name": "someuser", "name": "Some User"},
     }
 
-    assert get_media_status(status) is status
+    assert get_original_tweet(data) is data
 
 
-def test_media_status_uses_quoted_media() -> None:
-    """A quote tweet without media shows the quoted tweet's images."""
+def test_original_tweet_uses_inline_quote() -> None:
+    """A quote shows the quoted tweet and its author."""
     quote: dict[str, Any] = {
         "type": "status",
         "id": "456",
+        "text": "original",
+        "author": {"screen_name": "originaluser", "name": "Original"},
         "media": {"photos": [make_photo("https://example.com/quote.jpg")]},
     }
-    status: dict[str, Any] = {"id": "123", "media": {}, "quote": quote}
-
-    assert get_media_status(status) is quote
-
-
-def test_media_status_ignores_quote_without_media() -> None:
-    """A quote tombstone or text-only quote does not replace the original status."""
-    status: dict[str, Any] = {
-        "id": "123",
-        "media": {},
-        "quote": {"type": "status", "id": "456", "media": {}},
-        "replying_to": None,
+    data: dict[str, Any] = {
+        "status": {"id": "123", "text": "look at this", "quote": quote},
+        "author": {"screen_name": "someuser", "name": "Some User"},
     }
 
-    assert get_media_status(status) is status
+    result: dict[str, Any] = get_original_tweet(data)
+
+    assert result["status"] is quote
+    assert result["author"] is quote["author"]
 
 
-def test_quote_tweet_page_shows_quoted_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The OG metadata and Component Embed use the quoted tweet's image."""
+def test_original_tweet_fetches_parent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A reply resolves the parent tweet from the cache."""
+    monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
+    parent_cache: Path = twitter_module.tweet_cache_path("456")
+    parent_cache.parent.mkdir(parents=True, exist_ok=True)
+    parent_cache.write_text(
+        json.dumps({
+            "status": {"id": "456", "text": "original"},
+            "author": {"screen_name": "parentuser", "name": "Parent User"},
+        }),
+        encoding="utf-8",
+    )
+    data: dict[str, Any] = {
+        "status": {"id": "123", "text": "replying", "replying_to": {"status": "456"}},
+        "author": {"screen_name": "someuser", "name": "Some User"},
+    }
+
+    result: dict[str, Any] = get_original_tweet(data)
+
+    assert result["status"]["id"] == "456"
+    assert result["author"]["screen_name"] == "parentuser"
+
+
+def test_original_tweet_ignores_quote_tombstone() -> None:
+    """A deleted quoted tweet does not replace the requested tweet."""
+    data: dict[str, Any] = {
+        "status": {
+            "id": "123",
+            "text": "look at this",
+            "quote": {"type": "tombstone", "id": "456"},
+            "replying_to": None,
+        },
+        "author": {"screen_name": "someuser", "name": "Some User"},
+    }
+
+    assert get_original_tweet(data) is data
+
+
+def test_quote_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The page for a quote renders the quoted tweet instead of the reaction."""
     monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
     cache_file: Path = twitter_module.tweet_cache_path("123")
     cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -569,11 +640,19 @@ def test_quote_tweet_page_shows_quoted_image(monkeypatch: pytest.MonkeyPatch, tm
 
     assert response.status_code == 200
     assert '<meta property="og:image" content="https://example.com/quoted.jpg">' in response.text
-    assert "https://example.com/quoted.jpg" in response.text
+    assert "Some User (@someuser)" in response.text
+    assert "Original (@originaluser)" in response.text
+    assert "look at this" in response.text
+    assert "https://x.com/someuser/status/123" in response.text
+    assert "https://x.com/originaluser/status/456" in response.text
+
+    components = get_component_embed(response.text)["component"]["components"]
+    texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
+    assert any("> original" in text for text in texts)
 
 
-def test_reply_tweet_page_shows_parent_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A reply without media falls back to the tweet it replies to."""
+def test_reply_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The page for a reply shows the reply and the parent tweet."""
     monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
     parent_cache: Path = twitter_module.tweet_cache_path("456")
     parent_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -607,6 +686,15 @@ def test_reply_tweet_page_shows_parent_image(monkeypatch: pytest.MonkeyPatch, tm
 
     assert response.status_code == 200
     assert '<meta property="og:image" content="https://example.com/parent.jpg">' in response.text
+    assert "Some User (@someuser)" in response.text
+    assert "Parent User (@parentuser)" in response.text
+    assert "replying" in response.text
+    assert "https://x.com/someuser/status/123" in response.text
+    assert "https://x.com/parentuser/status/456" in response.text
+
+    components = get_component_embed(response.text)["component"]["components"]
+    texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
+    assert any("> original" in text for text in texts)
 
 
 def test_get_client_ip_headers() -> None:

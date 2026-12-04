@@ -426,6 +426,28 @@ class Video(TypedDict):
     """The content type of the video, e.g., "video/mp4"."""
 
 
+class QuotedTweet(TypedDict):
+    """A tweet quoted inside another tweet's Discord embed."""
+
+    author_name: str
+    """The quoted tweet author's display name."""
+
+    username: str
+    """The quoted tweet author's handle."""
+
+    text: str
+    """The quoted tweet's text."""
+
+    tweet_url: str
+    """The URL of the quoted tweet."""
+
+    images: list[Photo]
+    """Photos attached to the quoted tweet."""
+
+    video: Video | None
+    """Video attached to the quoted tweet, if any."""
+
+
 _MAX_EMBED_VIDEO_BYTES: int = 100 * 1024 * 1024
 """Largest video Discord reliably embeds. Bigger files fall back to a plain preview."""
 
@@ -713,7 +735,68 @@ def _discord_component_embed_size(payload: dict[str, Any]) -> int:
     return len(serialized.encode("utf-8"))
 
 
-def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
+def _has_renderable_media(status: dict[str, Any]) -> bool:
+    """Return whether a status has photos or videos that the embed can show."""
+    media: Any = status.get("media")
+    return isinstance(media, dict) and bool(media.get("photos") or media.get("videos"))
+
+
+def _build_media_fields(media: dict[str, Any], username: str) -> tuple[list[Photo], Video | None, str]:
+    """Convert fxtwitter media into the values the embed and OG tags need.
+
+    Args:
+        media: The ``media`` object from an fxtwitter status.
+        username: The handle used in media descriptions.
+
+    Returns:
+        A ``(photos, video, quality_note)`` tuple.
+    """
+    photos: list[Photo] = [
+        {
+            "type": "photo",
+            "id": str(item.get("id") or "0"),
+            "url": str(item.get("url") or ""),
+            "width": safe_int(item.get("width"), 1280),
+            "height": safe_int(item.get("height"), 720),
+        }
+        for item in (media.get("photos") or [])
+        if item.get("url")
+    ]
+
+    video: Video | None = None
+    quality_note: str = ""
+    if videos := media.get("videos"):
+        item: dict[str, Any] = videos[0]
+        if item.get("url"):
+            video_url, video_width, video_height = select_video_rendition(item)
+            quality_note = describe_video_quality(item, video_url, video_width, video_height)
+
+            video = {
+                "id": str(item.get("id") or "0"),
+                "url": video_url,
+                "preview_url": str(item.get("thumbnail_url") or ""),
+                "duration": safe_float(item.get("duration")),
+                "width": video_width,
+                "height": video_height,
+                "format": str(item.get("format") or ""),
+                "content_type": str(item.get("content_type") or "video/mp4"),
+            }
+
+    return photos, video, quality_note
+
+
+def _heading_markdown(author_name: str, username: str, tweet_url: str) -> str:
+    """Return a linked ``Name (@handle)`` heading for a tweet."""
+    heading: str = author_name[:200]
+    post_url: str = tweet_url or f"https://x.com/{quote(username, safe='')}"
+    if contains_emoji(heading):
+        # Emoji are not allowed in Discord's masked-link labels, so only the
+        # handle is linked when the display name contains one.
+        return f"{heading} [@{username}]({post_url})"
+    return f"[{heading} (@{username})]({post_url})"
+
+
+def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-statements]
     *,
     author_name: str,
     text: str,
@@ -724,6 +807,7 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
     quality_note: str = "",
     footer: str = "",
     tweet_url: str = "",
+    quoted: QuotedTweet | None = None,
 ) -> dict[str, Any]:
     """Build a Discord Component Embed for an X post.
 
@@ -732,6 +816,9 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
     An optional footer text display is appended last. The whole ``Name (@handle)`` heading links to the
     tweet; display names with emoji link only the handle, since Discord bans
     emoji in link labels.
+
+    A quoted or replied-to tweet is rendered as a blockquote with its own media
+    gallery, so the reply's text and the original tweet both stay visible.
 
     The payload is kept below Discord's 3,000-byte limit.
 
@@ -758,19 +845,34 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
                 "description": f"Photo {index} of {len(images)} by @{username}"[:200],
             })
 
+    quoted_media_items: list[dict[str, Any]] = []
+    if quoted:
+        if quoted_video := quoted.get("video"):
+            media_url = quoted_video["url"]
+            if urlparse(media_url).scheme in {"http", "https"} and len(media_url) <= _MAX_MEDIA_URL_LENGTH:
+                quoted_media_items.append({
+                    "media": {"url": media_url},
+                    "description": f"Video by @{quoted['username']}"[:200],
+                })
+        else:
+            quoted_images: list[Photo] = quoted.get("images") or []
+            for index, photo in enumerate(quoted_images[:10], start=1):
+                media_url = photo["url"]
+                if urlparse(media_url).scheme not in {"http", "https"} or len(media_url) > _MAX_MEDIA_URL_LENGTH:
+                    continue
+
+                quoted_media_items.append({
+                    "media": {"url": media_url},
+                    "description": f"Photo {index} of {len(quoted_images)} by @{quoted['username']}"[:200],
+                })
+
     heading: str = author_name[:200]
     post_text: str = text[:1400]
     engagement: str = description[:250]
+    quoted_text: str = str(quoted.get("text") or "")[:1000] if quoted else ""
 
     def make_payload() -> dict[str, Any]:
-        post_url: str = tweet_url or f"https://x.com/{quote(username, safe='')}"
-        if contains_emoji(heading):
-            # Emoji are not allowed in Discord's masked-link labels, so only the
-            # handle is linked when the display name contains one.
-            heading_text: str = f"{heading} [@{username}]({post_url})"
-        else:
-            heading_text = f"[{heading} (@{username})]({post_url})"
-        content_parts: list[str] = [f"## {heading_text}"]
+        content_parts: list[str] = [f"## {_heading_markdown(heading, username, tweet_url)}"]
         if post_text:
             content_parts.append(post_text)
         if engagement:
@@ -790,6 +892,17 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
                 "items": media_items,
             })
 
+        if quoted:
+            quoted_content: str = f"> {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+            if quoted_text:
+                quoted_content += f"\n>\n> {quoted_text.replace(chr(10), chr(10) + '> ')}"
+            components.extend(({"type": 14}, {"type": 10, "content": quoted_content}))
+            if quoted_media_items:
+                components.append({
+                    "type": 12,
+                    "items": quoted_media_items,
+                })
+
         if footer:
             components.append({
                 "type": 10,
@@ -808,8 +921,12 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
 
     # Leave headroom for any JSON escaping differences between serializers.
     while _discord_component_embed_size(payload) > _COMPONENT_EMBED_SAFE_BYTES:
-        if media_items:
+        if quoted_media_items:
+            quoted_media_items.pop()
+        elif media_items:
             media_items.pop()
+        elif quoted_text:
+            quoted_text = quoted_text[: max(0, len(quoted_text) - 100)]
         elif post_text:
             post_text = post_text[: max(0, len(post_text) - 100)]
         elif engagement:
@@ -823,48 +940,49 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments]
     return payload
 
 
-def _has_renderable_media(status: dict[str, Any]) -> bool:
-    """Return whether a status has photos or videos that the embed can show."""
-    media: Any = status.get("media")
-    return isinstance(media, dict) and bool(media.get("photos") or media.get("videos"))
+def get_original_tweet(json_data: dict[str, Any]) -> dict[str, Any]:
+    """Return the tweet an embed should display.
 
-
-def get_media_status(status: dict[str, Any]) -> dict[str, Any]:
-    """Return the status whose media should be shown for an embed.
-
-    A tweet that only quotes or replies to an image post has no media of its own.
-    Showing the quoted or replied-to post's media keeps the embed from losing the
-    picture that the tweet is about.
+    A reply or quote is often just a reaction to another post, so showing the
+    original tweet keeps the embed useful instead of pairing the reply's text with
+    someone else's picture. Quotes use the inline quoted status; replies fetch the
+    parent tweet, since ``replying_to`` only contains its ID and handle.
 
     Args:
-        status: The status being embedded.
+        json_data: The fxtwitter JSON for the requested tweet.
 
     Returns:
-        The original status when it has media, otherwise the quoted status or the
-        status it is replying to when that one has media. The original status is
-        returned when nothing usable is found.
+        The quoted or replied-to tweet's JSON when one can be resolved, otherwise
+        the original ``json_data`` unchanged.
     """
-    if _has_renderable_media(status):
-        return status
+    status: dict[str, Any] = json_data.get("status") or {}
+    if not isinstance(status, dict):
+        return json_data
 
     quote: Any = status.get("quote")
-    if isinstance(quote, dict) and quote.get("type") == "status" and _has_renderable_media(quote):
-        return quote
+    if isinstance(quote, dict) and quote.get("type") == "status" and str(quote.get("id") or ""):
+        quote_author: Any = quote.get("author")
+        if isinstance(quote_author, dict) and quote_author.get("screen_name"):
+            return {"status": quote, "author": quote_author}
+
+        quote_id: str = str(quote["id"])
+        if quote_id.isdigit() and quote_id != str(status.get("id") or ""):
+            try:
+                return get_tweet(quote_id)
+            except (niquests.HTTPError, TypeError) as e:
+                logger.warning(f"Could not fetch quoted tweet {quote_id}: {e}")
+        return {"status": quote, "author": {}}
 
     replying_to: Any = status.get("replying_to")
     if isinstance(replying_to, dict):
         parent_id: str = str(replying_to.get("status") or "")
         if parent_id.isdigit() and parent_id != str(status.get("id") or ""):
             try:
-                parent_json: dict[str, Any] = get_tweet(parent_id)
+                return get_tweet(parent_id)
             except (niquests.HTTPError, TypeError) as e:
-                logger.warning(f"Could not fetch media from parent tweet {parent_id}: {e}")
-            else:
-                parent_status: Any = parent_json.get("status")
-                if isinstance(parent_status, dict) and _has_renderable_media(parent_status):
-                    return parent_status
+                logger.warning(f"Could not fetch parent tweet {parent_id}: {e}")
 
-    return status
+    return json_data
 
 
 def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str, Any]:  # ruff: ignore[too-many-locals]
@@ -946,7 +1064,16 @@ def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str,
         "poll": None,
     }
 
-    media: dict[str, Any] = get_media_status(status).get("media") or {}
+    media_status: dict[str, Any] = status
+    media_screen_name: str = screen_name
+    if not _has_renderable_media(status):
+        original: dict[str, Any] = get_original_tweet(json_data)
+        original_status: dict[str, Any] = original.get("status") or {}
+        if _has_renderable_media(original_status):
+            media_status = original_status
+            media_screen_name = str((original.get("author") or {}).get("screen_name") or screen_name)
+
+    media: dict[str, Any] = media_status.get("media") or {}
     if photos := media.get("photos"):
         for photo in photos:
             photo_url = str(photo.get("url") or "")
@@ -962,7 +1089,7 @@ def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str,
                 "remote_url": None,
                 "preview_remote_url": None,
                 "text_url": None,
-                "description": f"Photo by {screen_name} on Twitter",
+                "description": f"Photo by {media_screen_name} on Twitter",
                 "meta": {
                     "original": {
                         "width": w,
@@ -988,7 +1115,7 @@ def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str,
                 "remote_url": None,
                 "preview_remote_url": None,
                 "text_url": None,
-                "description": f"Video by {screen_name} on Twitter",
+                "description": f"Video by {media_screen_name} on Twitter",
                 "meta": {
                     "original": {
                         "width": final_w,
@@ -1027,7 +1154,7 @@ async def twitter(  # ruff: ignore[too-many-locals]
 
     status: dict[str, Any] = json_data.get("status") or {}
     author: dict[str, Any] = json_data.get("author") or {}
-    media: dict[str, Any] = get_media_status(status).get("media") or {}
+    media: dict[str, Any] = status.get("media") or {}
 
     # Lock everything exactly to API screen_name so JSON & HTML match perfectly
     screen_name: str = str(author.get("screen_name") or username)
@@ -1041,36 +1168,32 @@ async def twitter(  # ruff: ignore[too-many-locals]
     title: str = text[:200]
     emoji_poop: str = get_emoji_poop(status, html=False)
 
-    photos: list[Photo] = [
-        {
-            "type": "photo",
-            "id": str(item.get("id") or "0"),
-            "url": str(item.get("url") or ""),
-            "width": safe_int(item.get("width"), 1280),
-            "height": safe_int(item.get("height"), 720),
+    photos, video, quality_note = _build_media_fields(media, screen_name)
+    main_photos, main_video, main_quality_note = photos, video, quality_note
+
+    original_data: dict[str, Any] = get_original_tweet(json_data)
+    original_status: dict[str, Any] = original_data.get("status") or {}
+    original_author: dict[str, Any] = original_data.get("author") or {}
+    quoted: QuotedTweet | None = None
+    if original_status and original_status is not status:
+        original_screen_name: str = str(original_author.get("screen_name") or "unknown")
+        original_photos, original_video, original_quality_note = _build_media_fields(
+            original_status.get("media") or {},
+            original_screen_name,
+        )
+        quoted = {
+            "author_name": str(original_author.get("name") or "Unknown"),
+            "username": original_screen_name,
+            "text": str(original_status.get("text") or "").strip(),
+            "tweet_url": f"https://x.com/{original_screen_name}/status/{original_status.get('id') or ''}",
+            "images": original_photos,
+            "video": original_video,
         }
-        for item in (media.get("photos") or [])
-        if item.get("url")
-    ]
 
-    video: Video | None = None
-    quality_note: str = ""
-    if videos := media.get("videos"):
-        item: dict[str, Any] = videos[0]
-        if item.get("url"):
-            video_url, video_width, video_height = select_video_rendition(item)
-            quality_note = describe_video_quality(item, video_url, video_width, video_height)
-
-            video = {
-                "id": str(item.get("id") or "0"),
-                "url": video_url,
-                "preview_url": str(item.get("thumbnail_url") or ""),
-                "duration": safe_float(item.get("duration")),
-                "width": video_width,
-                "height": video_height,
-                "format": str(item.get("format") or ""),
-                "content_type": str(item.get("content_type") or "video/mp4"),
-            }
+        # The OG fallback can only show one picture, so use the original tweet's
+        # media when the reply or quote has none of its own.
+        if not _has_renderable_media(status):
+            photos, video, quality_note = original_photos, original_video, original_quality_note
 
     poster: str | None = video["preview_url"] if video else None
     og_type: Literal["video.other", "article"] = "video.other" if video else "article"
@@ -1095,11 +1218,12 @@ async def twitter(  # ruff: ignore[too-many-locals]
         text=text,
         description=emoji_poop,
         username=screen_name,
-        images=photos,
-        video=video,
-        quality_note=quality_note,
+        images=main_photos,
+        video=main_video,
+        quality_note=main_quality_note,
         footer=component_footer,
         tweet_url=tweet_url,
+        quoted=quoted,
     )
 
     response = Template(
