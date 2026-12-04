@@ -538,8 +538,78 @@ def _format_size(num_bytes: float) -> str:
     return f"{num_bytes / 1024**2:.0f} MB"
 
 
+def _best_available_rendition(video: dict[str, Any]) -> tuple[str, int, int, int]:
+    """Return the URL, width, height, and bitrate of the best MP4 X actually serves.
+
+    fxtwitter's top-level ``width`` and ``height`` describe the original upload, which
+    can be larger than any MP4 rendition in ``formats``. The ``formats`` list is the
+    source of truth for what a viewer can actually download.
+
+    Args:
+        video: A video object from the fxtwitter API.
+
+    Returns:
+        A ``(url, width, height, bitrate)`` tuple. Falls back to the top-level URL and
+        dimensions with a zero bitrate when no usable MP4 renditions are listed.
+    """
+    best_url: str = ""
+    best_width: int = 0
+    best_height: int = 0
+    best_bitrate: int = 0
+    for fmt in video.get("formats") or []:
+        if not isinstance(fmt, dict) or str(fmt.get("container") or "").lower() != "mp4":
+            continue
+        fmt_url: str = str(fmt.get("url") or "")
+        fmt_width, fmt_height = _video_dimensions(fmt_url, (0, 0))
+        if not fmt_width or not fmt_height:
+            continue
+        if fmt_width * fmt_height > best_width * best_height:
+            best_url, best_width, best_height = fmt_url, fmt_width, fmt_height
+            best_bitrate = safe_int(fmt.get("bitrate"))
+
+    if best_url:
+        return best_url, best_width, best_height, best_bitrate
+    return (
+        str(video.get("url") or ""),
+        safe_int(video.get("width")),
+        safe_int(video.get("height")),
+        0,
+    )
+
+
+_video_size_cache: dict[str, int] = {}
+"""Sizes fetched from video hosts, keyed by URL. Twitter video URLs are immutable."""
+
+
+def _remote_file_size(url: str) -> int:
+    """Return a file's size in bytes from an HTTP HEAD request.
+
+    Args:
+        url: The media URL to measure.
+
+    Returns:
+        The file size in bytes, or zero when the host does not report one.
+    """
+    if not url:
+        return 0
+    if (cached := _video_size_cache.get(url)) is not None:
+        return cached
+
+    try:
+        response: niquests.Response = niquests.head(url, timeout=3, allow_redirects=True)
+        response.raise_for_status()
+        size: int = safe_int(response.headers.get("Content-Length"))
+    except niquests.RequestException as e:
+        logger.warning(f"Could not read size of {url}: {e}")
+        return 0
+
+    if size > 0:
+        _video_size_cache[url] = size
+    return size
+
+
 def describe_video_quality(video: dict[str, Any], url: str, width: int, height: int) -> str:
-    """Describe how the embedded rendition compares to the original on X.
+    """Describe how the embedded rendition compares to the best one X serves.
 
     Args:
         video: The original video object from the fxtwitter API.
@@ -549,27 +619,25 @@ def describe_video_quality(video: dict[str, Any], url: str, width: int, height: 
 
     Returns:
         A warning line for display under the tweet, or an empty string when the embed
-        already uses the original resolution.
+        already uses the best available MP4 rendition.
     """
-    source_width: int = safe_int(video.get("width"))
-    source_height: int = safe_int(video.get("height"))
+    source_url, source_width, source_height, source_bitrate = _best_available_rendition(video)
     if not source_width or not source_height:
         return ""
     if source_width <= width and source_height <= height:
         return ""
 
     duration: float = safe_float(video.get("duration"))
-    source_bitrate: int = 0
     embedded_bitrate: int = 0
     for fmt in video.get("formats") or []:
         if not isinstance(fmt, dict) or str(fmt.get("container") or "").lower() != "mp4":
             continue
-        bitrate: int = safe_int(fmt.get("bitrate"))
         if fmt.get("url") == url:
-            embedded_bitrate = bitrate
-        source_bitrate = max(source_bitrate, bitrate)
+            embedded_bitrate = safe_int(fmt.get("bitrate"))
 
-    source_size: float = duration * source_bitrate / 8 if duration > 0 and source_bitrate > 0 else 0.0
+    source_size: float = _remote_file_size(source_url)
+    if not source_size and duration > 0 and source_bitrate > 0:
+        source_size = duration * source_bitrate / 8
 
     def size_suffix(size: float) -> str:
         return f" ({_format_size(size)})" if size > 0 else ""

@@ -277,8 +277,9 @@ def test_video_larger_than_budget_uses_smallest_rendition() -> None:
     assert (width, height) == (480, 270)
 
 
-def test_quality_note_compares_rendition_to_original() -> None:
+def test_quality_note_compares_rendition_to_original(monkeypatch: pytest.MonkeyPatch) -> None:
     """The warning should state both resolutions and how much better the original is."""
+    monkeypatch.setattr(twitter_module, "_remote_file_size", lambda _url: 0)
     note = describe_video_quality(
         make_video(),
         "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/hd.mp4?tag=29",
@@ -292,14 +293,64 @@ def test_quality_note_compares_rendition_to_original() -> None:
     assert "11.5× the bitrate" in note
 
 
+def test_quality_note_uses_head_request_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reported size comes from the file's Content-Length when available."""
+    monkeypatch.setattr(twitter_module, "_remote_file_size", lambda _url: 4_200_000)
+    note = describe_video_quality(
+        make_video(),
+        "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/hd.mp4?tag=29",
+        1280,
+        720,
+    )
+
+    assert "(4 MB)" in note
+
+
 def test_quality_note_is_omitted_for_original_rendition() -> None:
-    """No warning is needed when the embed already uses the source resolution."""
-    video = make_video(width=1280, height=720)
+    """No warning is needed when the embed already uses the best available rendition."""
+    video = make_video(
+        width=1280,
+        height=720,
+        formats=[
+            {
+                "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/hd.mp4?tag=29",
+                "bitrate": 2176000,
+                "container": "mp4",
+                "codec": "h264",
+            },
+        ],
+    )
     note = describe_video_quality(
         video,
         "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/hd.mp4?tag=29",
         1280,
         720,
+    )
+
+    assert note == ""
+
+
+def test_quality_note_ignores_unavailable_source_resolution() -> None:
+    """Metadata can advertise a larger source even when X only serves up to 720p."""
+    video: dict[str, Any] = make_video(
+        width=2568,
+        height=1440,
+        duration=14.489,
+        formats=[
+            {
+                "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1280x718/hd.mp4?tag=29",
+                "bitrate": 2176000,
+                "container": "mp4",
+                "codec": "h264",
+            },
+        ],
+    )
+
+    note = describe_video_quality(
+        video,
+        "https://video.twimg.com/amplify_video/1/vid/avc1/1280x718/hd.mp4?tag=29",
+        1280,
+        718,
     )
 
     assert note == ""
