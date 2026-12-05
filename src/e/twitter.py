@@ -472,6 +472,9 @@ class QuotedTweet(TypedDict):
     tweet_url: str
     """The URL of the quoted tweet."""
 
+    avatar: str
+    """The quoted tweet author's avatar URL."""
+
     footer: str
     """Footer text for the quoted tweet's component embed."""
 
@@ -831,6 +834,28 @@ def _heading_markdown(author_name: str, username: str, tweet_url: str) -> str:
     return f"[{heading} (@{username})]({post_url})"
 
 
+def _avatar_thumbnail(avatar: str, description: str) -> dict[str, Any] | None:
+    """Return a Section thumbnail accessory for an author avatar.
+
+    Discord only supports images as a Section accessory, which renders on the
+    right side of the section.
+
+    Args:
+        avatar: The author's avatar URL.
+        description: Alt text for the thumbnail.
+
+    Returns:
+        The thumbnail component, or ``None`` when the URL is unusable.
+    """
+    if urlparse(avatar).scheme not in {"http", "https"} or len(avatar) > _MAX_MEDIA_URL_LENGTH:
+        return None
+    return {
+        "type": 11,
+        "media": {"url": avatar},
+        "description": description[:1024],
+    }
+
+
 def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-statements]
     *,
     author_name: str,
@@ -841,6 +866,7 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
     video: Video | None,
     quality_note: str = "",
     footer: str = "",
+    avatar: str = "",
     tweet_url: str = "",
     quoted: QuotedTweet | None = None,
 ) -> dict[str, Any]:
@@ -848,11 +874,12 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
 
     Uses a text display and a media gallery. Video media is represented as a
     gallery item so Discord can show a preview frame with playback controls.
-    Mentions and hashtags in the tweet text become links. A footer text display
-    follows each tweet's own text and media, so the quoted tweet gets its own
-    footer too. The whole ``Name (@handle)`` heading links to the tweet; display
-    names with emoji link only the handle, since Discord bans emoji in link
-    labels.
+    Mentions and hashtags in the tweet text become links. Each tweet's author
+    avatar is shown as a Section thumbnail, which Discord renders on the right.
+    A footer text display follows each tweet's own text and media, so the quoted
+    tweet gets its own footer too. The whole ``Name (@handle)`` heading links to
+    the tweet; display names with emoji link only the handle, since Discord bans
+    emoji in link labels.
 
     A quoted or replied-to tweet is shown first with its own media gallery and
     footer, followed by the reaction, so the conversation reads in order.
@@ -911,13 +938,29 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
     def make_payload() -> dict[str, Any]:
         components: list[dict[str, Any]] = []
 
+        def add_text(content: str, avatar_url: str, alt: str) -> None:
+            text_component: dict[str, Any] = {"type": 10, "content": content}
+            thumbnail: dict[str, Any] | None = _avatar_thumbnail(avatar_url, alt)
+            if thumbnail:
+                components.append({
+                    "type": 9,
+                    "components": [text_component],
+                    "accessory": thumbnail,
+                })
+            else:
+                components.append(text_component)
+
         # Show the original tweet first so a quote or reply reads in the order the
         # conversation happened: original post, then the reaction to it.
         if quoted:
             quoted_content: str = f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
             if quoted_text:
                 quoted_content += f"\n\n{quoted_text}"
-            components.append({"type": 10, "content": quoted_content})
+            add_text(
+                quoted_content,
+                str(quoted.get("avatar") or ""),
+                f"{quoted['author_name']}'s avatar",
+            )
             if quoted_media_items:
                 components.append({
                     "type": 12,
@@ -935,10 +978,11 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
             content_parts.append(post_text)
         if engagement:
             content_parts.append(engagement)
-        components.append({
-            "type": 10,
-            "content": "\n\n".join(content_parts),
-        })
+        add_text(
+            "\n\n".join(content_parts),
+            avatar,
+            f"{heading}'s avatar",
+        )
         if quality_note:
             components.extend(({"type": 14}, {"type": 10, "content": quality_note}))
 
@@ -1238,6 +1282,7 @@ async def twitter(  # ruff: ignore[too-many-locals]
             "username": original_screen_name,
             "text": str(original_status.get("text") or "").strip(),
             "tweet_url": f"https://x.com/{original_screen_name}/status/{original_status.get('id') or ''}",
+            "avatar": str(original_author.get("avatar_url") or ""),
             "footer": quoted_footer,
             "images": original_photos,
             "video": original_video,
@@ -1275,6 +1320,7 @@ async def twitter(  # ruff: ignore[too-many-locals]
         video=main_video,
         quality_note=main_quality_note,
         footer=component_footer,
+        avatar=str(author.get("avatar_url") or ""),
         tweet_url=tweet_url,
         quoted=quoted,
     )

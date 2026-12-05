@@ -626,6 +626,75 @@ def test_tweet_page_renders_footer_for_quoted_tweet(monkeypatch: pytest.MonkeyPa
     assert f"Brazil • Brazil Android App • <t:{quoted_created}:R>" in texts
 
 
+def test_component_embed_shows_avatar_as_section_thumbnail() -> None:
+    """The author avatar is a Section thumbnail so Discord renders it beside the text."""
+    avatar: str = "https://pbs.twimg.com/profile_images/1/avatar_200x200.jpg"
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Some User",
+        text="hello",
+        description="",
+        username="someuser",
+        images=[],
+        video=None,
+        avatar=avatar,
+        tweet_url="https://x.com/someuser/status/123",
+    )
+
+    section: dict[str, Any] = payload["component"]["components"][0]
+    assert section["type"] == 9
+    assert section["accessory"] == {
+        "type": 11,
+        "media": {"url": avatar},
+        "description": "Some User's avatar",
+    }
+    assert section["components"][0]["content"].startswith("## [Some User (@someuser)]")
+
+
+def test_component_embed_shows_quoted_tweet_avatar() -> None:
+    """Each tweet gets its own avatar, including the original tweet shown first."""
+    quoted_avatar: str = "https://pbs.twimg.com/profile_images/2/quoted_200x200.jpg"
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "the original drawing",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "avatar": quoted_avatar,
+        "images": [],
+        "video": None,
+    }
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="",
+        username="reactor",
+        images=[],
+        video=None,
+        avatar="https://pbs.twimg.com/profile_images/3/reactor_200x200.jpg",
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    quoted_section: dict[str, Any] = components[0]
+    assert quoted_section["type"] == 9
+    assert quoted_section["accessory"]["media"]["url"] == quoted_avatar
+    assert quoted_section["components"][0]["content"].startswith("## [Original Artist (@originalartist)]")
+
+
+def test_component_embed_skips_invalid_avatar_url() -> None:
+    """An unusable avatar URL falls back to a plain text display."""
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Some User",
+        text="hello",
+        description="",
+        username="someuser",
+        images=[],
+        video=None,
+        avatar="javascript:alert(1)",
+    )
+
+    assert payload["component"]["components"][0]["type"] == 10
+
+
 def test_component_embed_links_full_name_without_emoji() -> None:
     """A plain display name is clickable and points to the tweet."""
     tweet_url: str = "https://x.com/someuser/status/123"
