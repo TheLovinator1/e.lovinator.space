@@ -23,6 +23,7 @@ from e.twitter import describe_video_quality
 from e.twitter import get_client_ip
 from e.twitter import get_original_tweet
 from e.twitter import is_discord_client
+from e.twitter import linkify_mentions_and_hashtags
 from e.twitter import select_video_rendition
 
 if TYPE_CHECKING:
@@ -127,6 +128,41 @@ def test_non_url_facet_type_is_ignored() -> None:
     facets: list[dict[str, Any]] = [make_facet("https://example.com", facet_type="mention")]
 
     assert convert_urls_to_links(text, facets) == text
+
+
+def test_linkify_mentions_and_hashtags() -> None:
+    """Mentions and hashtags become Discord masked links."""
+    text = "Thanks @AN3D_Official for the #Art"
+
+    result: str = linkify_mentions_and_hashtags(text)
+
+    assert "[@AN3D_Official](https://x.com/AN3D_Official)" in result
+    assert "[#Art](https://x.com/hashtag/Art)" in result
+
+
+def test_linkify_mentions_and_hashtags_leaves_urls_alone() -> None:
+    """An @ or # inside a URL must not be turned into a link."""
+    text = "See https://example.com/@notamention and https://example.com/page#section"
+
+    result: str = linkify_mentions_and_hashtags(text)
+
+    assert result == text
+
+
+def test_linkify_mentions_and_hashtags_ignores_email_addresses() -> None:
+    """The @ in an email address is not a mention."""
+    text = "Mail me at user@example.com"
+
+    result: str = linkify_mentions_and_hashtags(text)
+
+    assert result == text
+
+
+def test_linkify_hashtag_is_url_encoded() -> None:
+    """Hashtags containing characters like + are encoded in the link target."""
+    result: str = linkify_mentions_and_hashtags("A #C++ discussion")
+
+    assert "[#C++](https://x.com/hashtag/C%2B%2B)" in result
 
 
 def test_html_special_characters_in_url_are_escaped() -> None:
@@ -409,6 +445,185 @@ def test_component_embed_renders_quoted_tweet_with_media() -> None:
 
     galleries = [component for component in components if component.get("type") == 12]
     assert any(item["media"]["url"] == "https://example.com/art.jpg" for gallery in galleries for item in gallery["items"])
+
+
+def test_component_embed_links_mentions_and_hashtags_in_tweet_text() -> None:
+    """Mentions and hashtags in the displayed tweet text are clickable links."""
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Some User",
+        text="Thanks @AN3D_Official for the #Art",
+        description="",
+        username="someuser",
+        images=[],
+        video=None,
+        tweet_url="https://x.com/someuser/status/123",
+    )
+
+    content: str = payload["component"]["components"][0]["content"]
+    assert "[@AN3D_Official](https://x.com/AN3D_Official)" in content
+    assert "[#Art](https://x.com/hashtag/Art)" in content
+
+
+def test_component_embed_links_mentions_in_quoted_text() -> None:
+    """Mentions inside a quoted tweet are linkified too."""
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "ask @AN3D_Official about #Art",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "images": [],
+        "video": None,
+    }
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="",
+        username="reactor",
+        images=[],
+        video=None,
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    quoted_content: str = next(
+        component["content"]
+        for component in components
+        if component.get("type") == 10 and "Original Artist (@originalartist)" in component.get("content", "")
+    )
+    assert "[@AN3D_Official](https://x.com/AN3D_Official)" in quoted_content
+    assert "[#Art](https://x.com/hashtag/Art)" in quoted_content
+
+
+def test_component_embed_shows_original_tweet_before_reply() -> None:
+    """The quoted tweet comes first, and the reply's footer stays with its media."""
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "the original drawing",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "images": [],
+        "video": None,
+    }
+    footer: str = "Japan • Japan App Store • <t:1792706040:R>"
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="",
+        username="reactor",
+        images=[],
+        video=make_video(),
+        footer=footer,
+        tweet_url="https://x.com/reactor/status/123",
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    media_index: int = next(index for index, component in enumerate(components) if component.get("type") == 12)
+    footer_index: int = next(index for index, component in enumerate(components) if component.get("content") == footer)
+    quoted_index: int = next(
+        index
+        for index, component in enumerate(components)
+        if component.get("type") == 10 and "Original Artist (@originalartist)" in component.get("content", "")
+    )
+    reply_index: int = next(
+        index
+        for index, component in enumerate(components)
+        if component.get("type") == 10 and "Reactor (@reactor)" in component.get("content", "")
+    )
+    assert quoted_index < reply_index < media_index < footer_index
+
+
+def test_component_embed_gives_quoted_tweet_its_own_footer() -> None:
+    """The quoted tweet's footer follows its own media, and the reply's footer comes last."""
+    main_footer: str = "Japan • Japan App Store • <t:1792706040:R>"
+    quoted_footer: str = "Brazil • Brazil Android App • <t:1792706000:R>"
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "the original drawing",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "footer": quoted_footer,
+        "images": [make_photo("https://example.com/art.jpg")],
+        "video": None,
+    }
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="",
+        username="reactor",
+        images=[],
+        video=make_video(),
+        footer=main_footer,
+        tweet_url="https://x.com/reactor/status/123",
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    main_footer_index: int = next(
+        index for index, component in enumerate(components) if component.get("content") == main_footer
+    )
+    quoted_footer_index: int = next(
+        index for index, component in enumerate(components) if component.get("content") == quoted_footer
+    )
+    quoted_heading_index: int = next(
+        index
+        for index, component in enumerate(components)
+        if component.get("type") == 10 and "Original Artist (@originalartist)" in component.get("content", "")
+    )
+    quoted_gallery_index: int = next(
+        index
+        for index, component in enumerate(components)
+        if component.get("type") == 12
+        and any(item["media"]["url"] == "https://example.com/art.jpg" for item in component["items"])
+    )
+    assert components[-1] == {"type": 10, "content": main_footer}
+    assert quoted_heading_index < quoted_gallery_index < quoted_footer_index < main_footer_index
+
+
+def test_tweet_page_renders_footer_for_quoted_tweet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The page includes a footer built from the quoted tweet's own account data."""
+    monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
+    quoted_created: int = int(datetime(2026, 10, 21, 12, 0, tzinfo=UTC).timestamp())
+    cache_file: Path = twitter_module.tweet_cache_path("123")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(
+        json.dumps({
+            "status": {
+                "id": "123",
+                "text": "look at this",
+                "created_timestamp": quoted_created + 3600,
+                "media": {},
+                "quote": {
+                    "type": "status",
+                    "id": "456",
+                    "text": "original",
+                    "created_timestamp": quoted_created,
+                    "author": {
+                        "screen_name": "originaluser",
+                        "name": "Original",
+                        "about_account": {"based_in": "Brazil", "source": "Brazil Android App"},
+                    },
+                    "media": {},
+                },
+            },
+            "author": {
+                "id": "1",
+                "name": "Some User",
+                "screen_name": "someuser",
+                "about_account": {"based_in": "Japan", "source": "Japan App Store"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    client: TestClient[Litestar] = TestClient(app=app)
+
+    response: Response = client.get("/someuser/status/123", headers={"x-forwarded-for": "127.0.0.1"})
+
+    assert response.status_code == 200
+    components = get_component_embed(response.text)["component"]["components"]
+    texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
+    assert any("Japan • Japan App Store" in text for text in texts)
+    assert f"Brazil • Brazil Android App • <t:{quoted_created}:R>" in texts
 
 
 def test_component_embed_links_full_name_without_emoji() -> None:

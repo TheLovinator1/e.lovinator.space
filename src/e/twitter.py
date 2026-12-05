@@ -251,6 +251,37 @@ def convert_urls_to_links(text: str, facets: list[dict[str, Any]]) -> str:
     return pattern.sub(lambda match: anchors[match.group(0)], escaped_text)
 
 
+_MENTION_OR_HASHTAG_RE: re.Pattern[str] = re.compile(
+    r"https?://\S+|(?<![\w@/])@([A-Za-z0-9_]{1,15})|(?<![\w/])#([\w+]+)",
+)
+
+
+def linkify_mentions_and_hashtags(text: str) -> str:
+    """Turn ``@mentions`` and ``#hashtags`` in tweet text into Discord masked links.
+
+    URLs are left untouched so an ``@`` or ``#`` inside a link is never rewritten.
+
+    Args:
+        text: The tweet text to linkify.
+
+    Returns:
+        The text with mentions and hashtags wrapped in Markdown links.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        token: str = match.group(0)
+        if token.startswith(("http://", "https://")):
+            return token
+
+        if mention := match.group(1):
+            return f"[@{mention}](https://x.com/{mention})"
+
+        hashtag: str = match.group(2)
+        return f"[#{hashtag}](https://x.com/hashtag/{quote(hashtag, safe='')})"
+
+    return _MENTION_OR_HASHTAG_RE.sub(replace, text)
+
+
 def tweet_cache_path(tweet_id: str) -> Path:
     """Return the path where a tweet's raw fxtwitter JSON is stored.
 
@@ -440,6 +471,9 @@ class QuotedTweet(TypedDict):
 
     tweet_url: str
     """The URL of the quoted tweet."""
+
+    footer: str
+    """Footer text for the quoted tweet's component embed."""
 
     images: list[Photo]
     """Photos attached to the quoted tweet."""
@@ -813,12 +847,14 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
 
     Uses a text display and a media gallery. Video media is represented as a
     gallery item so Discord can show a preview frame with playback controls.
-    An optional footer text display is appended last. The whole ``Name (@handle)`` heading links to the
-    tweet; display names with emoji link only the handle, since Discord bans
-    emoji in link labels.
+    Mentions and hashtags in the tweet text become links. A footer text display
+    follows each tweet's own text and media, so the quoted tweet gets its own
+    footer too. The whole ``Name (@handle)`` heading links to the tweet; display
+    names with emoji link only the handle, since Discord bans emoji in link
+    labels.
 
-    A quoted or replied-to tweet is rendered as a blockquote with its own media
-    gallery, so the reply's text and the original tweet both stay visible.
+    A quoted or replied-to tweet is shown first with its own media gallery and
+    footer, followed by the reaction, so the conversation reads in order.
 
     The payload is kept below Discord's 3,000-byte limit.
 
@@ -867,22 +903,41 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
                 })
 
     heading: str = author_name[:200]
-    post_text: str = text[:1400]
+    post_text: str = linkify_mentions_and_hashtags(text[:1400])
     engagement: str = description[:250]
-    quoted_text: str = str(quoted.get("text") or "")[:1000] if quoted else ""
+    quoted_text: str = linkify_mentions_and_hashtags(str(quoted.get("text") or "")[:1000]) if quoted else ""
 
     def make_payload() -> dict[str, Any]:
+        components: list[dict[str, Any]] = []
+
+        # Show the original tweet first so a quote or reply reads in the order the
+        # conversation happened: original post, then the reaction to it.
+        if quoted:
+            quoted_content: str = f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+            if quoted_text:
+                quoted_content += f"\n\n{quoted_text}"
+            components.append({"type": 10, "content": quoted_content})
+            if quoted_media_items:
+                components.append({
+                    "type": 12,
+                    "items": quoted_media_items,
+                })
+            if quoted_footer := str(quoted.get("footer") or ""):
+                components.append({
+                    "type": 10,
+                    "content": quoted_footer,
+                })
+            components.append({"type": 14})
+
         content_parts: list[str] = [f"## {_heading_markdown(heading, username, tweet_url)}"]
         if post_text:
             content_parts.append(post_text)
         if engagement:
             content_parts.append(engagement)
-        components: list[dict[str, Any]] = [
-            {
-                "type": 10,
-                "content": "\n\n".join(content_parts),
-            },
-        ]
+        components.append({
+            "type": 10,
+            "content": "\n\n".join(content_parts),
+        })
         if quality_note:
             components.extend(({"type": 14}, {"type": 10, "content": quality_note}))
 
@@ -892,17 +947,8 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
                 "items": media_items,
             })
 
-        if quoted:
-            quoted_content: str = f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
-            if quoted_text:
-                quoted_content += f"\n\n{quoted_text}"
-            components.extend(({"type": 14}, {"type": 10, "content": quoted_content}))
-            if quoted_media_items:
-                components.append({
-                    "type": 12,
-                    "items": quoted_media_items,
-                })
-
+        # The footer describes the embedded tweet, so keep it with that tweet's
+        # text and media.
         if footer:
             components.append({
                 "type": 10,
@@ -1181,11 +1227,17 @@ async def twitter(  # ruff: ignore[too-many-locals]
             original_status.get("media") or {},
             original_screen_name,
         )
+        original_about_account: dict[str, Any] = original_author.get("about_account") or {}
+        quoted_footer: str = build_embed_footer(
+            original_about_account,
+            safe_int(original_status.get("created_timestamp")),
+        )
         quoted = {
             "author_name": str(original_author.get("name") or "Unknown"),
             "username": original_screen_name,
             "text": str(original_status.get("text") or "").strip(),
             "tweet_url": f"https://x.com/{original_screen_name}/status/{original_status.get('id') or ''}",
+            "footer": quoted_footer,
             "images": original_photos,
             "video": original_video,
         }
