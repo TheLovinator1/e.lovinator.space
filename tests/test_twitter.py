@@ -683,9 +683,14 @@ def test_embed_footer_without_timestamp_keeps_og_format() -> None:
     assert build_embed_footer({"based_in": "Japan", "source": "Japan App Store"}) == "Japan • Japan App Store"
 
 
-def test_embed_footer_falls_back_to_site_name_without_about_account() -> None:
-    """Without location or source, the footer keeps the old site-name fallback."""
-    assert build_embed_footer({}, 0) == "e.lovinator.space"
+def test_embed_footer_is_empty_without_about_account() -> None:
+    """Without location, source, or timestamp, there is no footer to show."""
+    assert build_embed_footer({}, 0) == ""
+
+
+def test_embed_footer_skips_site_name_but_keeps_timestamp() -> None:
+    """A missing about_account does not fall back to the site name."""
+    assert build_embed_footer({}, 1792706040) == "<t:1792706040:R>"
 
 
 def test_component_embed_has_footer_as_last_text_display() -> None:

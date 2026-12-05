@@ -743,11 +743,12 @@ def build_embed_footer(about_account: dict[str, Any], created_timestamp: int = 0
             to omit the timestamp.
 
     Returns:
-        The footer text, e.g. ``Japan • Japan App Store • <t:1787757398:R>``.
+        The footer text, e.g. ``Japan • Japan App Store • <t:1787757398:R>``,
+        or an empty string when there is nothing useful to show.
     """
     based_in: str = str(about_account.get("based_in", "")).strip()
     source: str = str(about_account.get("source", "")).strip()
-    parts: list[str] = [part for part in (based_in, source) if part] or ["e.lovinator.space"]
+    parts: list[str] = [part for part in (based_in, source) if part]
 
     if created_timestamp > 0:
         parts.append(f"<t:{created_timestamp}:R>")
