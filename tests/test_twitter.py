@@ -17,6 +17,7 @@ from e import twitter as twitter_module
 from e.main import app
 from e.twitter import build_discord_component_embed
 from e.twitter import build_embed_footer
+from e.twitter import build_mastodon_status
 from e.twitter import contains_emoji
 from e.twitter import convert_urls_to_links
 from e.twitter import describe_video_quality
@@ -236,6 +237,7 @@ def make_video(**overrides: Any) -> dict[str, Any]:
         "width": 3840,
         "height": 2160,
         "format": "video/mp4",
+        "type": "video",
         "formats": [
             {"url": "https://video.twimg.com/amplify_video/1/pl/playlist.m3u8?tag=29", "container": "m3u8"},
             {
@@ -311,6 +313,42 @@ def test_video_larger_than_budget_uses_smallest_rendition() -> None:
 
     assert url.endswith("/480x270/low.mp4?tag=29")
     assert (width, height) == (480, 270)
+
+
+def test_gif_video_is_a_looping_mastodon_attachment() -> None:
+    """X serves GIFs as silent MP4s; Mastodon's 'gifv' type restores looping."""
+    json_data: dict[str, Any] = {
+        "status": {
+            "id": "1",
+            "text": "cat",
+            "created_timestamp": 1_700_000_000,
+            "media": {"videos": [make_video(duration=3, type="gif")]},
+        },
+        "author": {"screen_name": "cat", "name": "Cat"},
+    }
+
+    attachment: dict[str, Any] = build_mastodon_status("1", json_data)["media_attachments"][0]
+
+    assert attachment["type"] == "gifv"
+    assert attachment["description"] == "GIF by cat on Twitter"
+
+
+def test_regular_video_stays_a_video_mastodon_attachment() -> None:
+    """A normal tweet video keeps the 'video' attachment type with controls."""
+    json_data: dict[str, Any] = {
+        "status": {
+            "id": "1",
+            "text": "clip",
+            "created_timestamp": 1_700_000_000,
+            "media": {"videos": [make_video(duration=3)]},
+        },
+        "author": {"screen_name": "cat", "name": "Cat"},
+    }
+
+    attachment: dict[str, Any] = build_mastodon_status("1", json_data)["media_attachments"][0]
+
+    assert attachment["type"] == "video"
+    assert attachment["description"] == "Video by cat on Twitter"
 
 
 def test_quality_note_compares_rendition_to_original(monkeypatch: pytest.MonkeyPatch) -> None:

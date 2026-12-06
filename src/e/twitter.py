@@ -456,6 +456,9 @@ class Video(TypedDict):
     content_type: str
     """The content type of the video, e.g., "video/mp4"."""
 
+    type: str
+    """The media type reported by fxtwitter, either "video" or "gif"."""
+
 
 class QuotedTweet(TypedDict):
     """A tweet quoted inside another tweet's Discord embed."""
@@ -815,6 +818,7 @@ def _build_media_fields(media: dict[str, Any], username: str) -> tuple[list[Phot
                 "height": video_height,
                 "format": str(item.get("format") or ""),
                 "content_type": str(item.get("content_type") or "video/mp4"),
+                "type": str(item.get("type") or "video"),
             }
 
     return photos, video, quality_note
@@ -1153,16 +1157,19 @@ def build_mastodon_status(tweet_id: str, json_data: dict[str, Any]) -> dict[str,
             video_url, final_w, final_h = select_video_rendition(video)
             duration = safe_float(video.get("duration"))
             aspect = (final_w / final_h) if final_h > 0 else 0.0
+            is_gif: bool = str(video.get("type") or "") == "gif"
 
             payload["media_attachments"].append({
                 "id": str(video.get("id") or "0"),
-                "type": "video",
+                # Mastodon's "gifv" attachment is a looping, soundless animation;
+                # X serves GIFs as silent MP4s, so this makes them loop again.
+                "type": "gifv" if is_gif else "video",
                 "url": video_url,
                 "preview_url": str(video.get("thumbnail_url") or ""),
                 "remote_url": None,
                 "preview_remote_url": None,
                 "text_url": None,
-                "description": f"Video by {media_screen_name} on Twitter",
+                "description": f"{'GIF' if is_gif else 'Video'} by {media_screen_name} on Twitter",
                 "meta": {
                     "original": {
                         "width": final_w,
