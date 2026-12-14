@@ -179,7 +179,7 @@ async def is_discord_client(client_ip: IPv4Address | IPv6Address) -> bool:
 
     try:
         ips: DiscordIPs = await get_discord_ips()
-    except Exception as e:  # ruff: ignore[blind-except]
+    except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
         logger.warning(f"Failed to fetch Discord IPs: {e}")
         return False
 
@@ -347,6 +347,26 @@ def save_tweet_cache(tweet_id: str, json_data: dict[str, Any]) -> None:
     cache_file.write_text(json.dumps(json_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def apply_status_translation(status: dict[str, Any]) -> None:
+    """Replace a status's text with its translation, recursing into quoted tweets.
+
+    fxtwitter supplies translations for the requested status and for any inline
+    quoted status. The quoted status is what gets rendered for quote tweets, so it
+    needs the same treatment as the top-level status.
+
+    Args:
+        status: The fxtwitter status to update in place.
+    """
+    translation: dict[str, Any] = status.get("translation") or {}
+    translated_text: str = str(translation.get("text") or "")
+    if translated_text:
+        status["text"] = translated_text
+
+    quote: Any = status.get("quote")
+    if isinstance(quote, dict):
+        apply_status_translation(quote)
+
+
 def apply_tweet_translation(json_data: dict[str, Any]) -> dict[str, Any]:
     """Replace the status text with its translation when fxtwitter supplies one.
 
@@ -357,10 +377,8 @@ def apply_tweet_translation(json_data: dict[str, Any]) -> dict[str, Any]:
         The tweet JSON with any translation applied to the status text.
     """
     status: dict[str, Any] = json_data.get("status") or {}
-    translation: dict[str, Any] = status.get("translation") or {}
-    translated_text: str = str(translation.get("text") or "")
-    if translated_text:
-        status["text"] = translated_text
+    if isinstance(status, dict):
+        apply_status_translation(status)
         json_data["status"] = status
     return json_data
 
@@ -835,7 +853,7 @@ def _heading_markdown(author_name: str, username: str, tweet_url: str) -> str:
     return f"[{heading} (@{username})]({post_url})"
 
 
-def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-statements]
+def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many-statements]
     *,
     author_name: str,
     text: str,
@@ -918,7 +936,9 @@ def build_discord_component_embed(  # ruff: ignore[too-many-arguments, too-many-
         # Show the original tweet first so a quote or reply reads in the order the
         # conversation happened: original post, then the reaction to it.
         if quoted:
-            quoted_content: str = f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+            quoted_content: str = (
+                f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+            )
             if quoted_text:
                 quoted_content += f"\n\n{quoted_text}"
             components.append({"type": 10, "content": quoted_content})

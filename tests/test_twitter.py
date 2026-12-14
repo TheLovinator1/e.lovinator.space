@@ -482,7 +482,9 @@ def test_component_embed_renders_quoted_tweet_with_media() -> None:
     assert "\n\nthe original drawing" in quoted_content
 
     galleries = [component for component in components if component.get("type") == 12]
-    assert any(item["media"]["url"] == "https://example.com/art.jpg" for gallery in galleries for item in gallery["items"])
+    assert any(
+        item["media"]["url"] == "https://example.com/art.jpg" for gallery in galleries for item in gallery["items"]
+    )
 
 
 def test_component_embed_links_mentions_and_hashtags_in_tweet_text() -> None:
@@ -1072,6 +1074,26 @@ def test_get_tweet_translates_cached_text(monkeypatch: pytest.MonkeyPatch, tmp_p
     result = twitter_module.get_tweet("123")
 
     assert result["status"]["text"] == "translated"
+
+
+def test_get_tweet_translates_quoted_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A quoted tweet rendered in place of the status must be translated too."""
+    monkeypatch.setattr(twitter_module, "data_dir", lambda: tmp_path)
+    cache_file: Path = write_tweet_cache(tmp_path, "123", "reaction")
+    cached: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8"))
+    cached["status"]["translation"] = {"text": "translated reaction"}
+    cached["status"]["quote"] = {
+        "type": "status",
+        "id": "456",
+        "text": "original",
+        "translation": {"text": "translated original"},
+    }
+    cache_file.write_text(json.dumps(cached), encoding="utf-8")
+
+    result = twitter_module.get_tweet("123")
+
+    assert result["status"]["text"] == "translated reaction"
+    assert result["status"]["quote"]["text"] == "translated original"
 
 
 def test_force_refresh_fetches_and_overwrites_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
