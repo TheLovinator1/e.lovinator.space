@@ -496,6 +496,9 @@ class QuotedTweet(TypedDict):
     footer: str
     """Footer text for the quoted tweet's component embed."""
 
+    engagement: str
+    """Engagement counts for the quoted tweet, formatted for display."""
+
     images: list[Photo]
     """Photos attached to the quoted tweet."""
 
@@ -929,6 +932,7 @@ def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many
     post_text: str = linkify_mentions_and_hashtags(text[:1400])
     engagement: str = description[:250]
     quoted_text: str = linkify_mentions_and_hashtags(str(quoted.get("text") or "")[:1000]) if quoted else ""
+    quoted_engagement: str = str(quoted.get("engagement") or "")[:250] if quoted else ""
 
     def make_payload() -> dict[str, Any]:
         components: list[dict[str, Any]] = []
@@ -937,10 +941,12 @@ def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many
         # conversation happened: original post, then the reaction to it.
         if quoted:
             quoted_content: str = (
-                f"## {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
+                f"### {_heading_markdown(quoted['author_name'], quoted['username'], quoted['tweet_url'])}"
             )
             if quoted_text:
                 quoted_content += f"\n\n{quoted_text}"
+            if quoted_engagement:
+                quoted_content += f"\n\n-# {quoted_engagement}"
             components.append({"type": 10, "content": quoted_content})
             if quoted_media_items:
                 components.append({
@@ -950,11 +956,11 @@ def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many
             if quoted_footer := str(quoted.get("footer") or ""):
                 components.append({
                     "type": 10,
-                    "content": quoted_footer,
+                    "content": f"-# {quoted_footer}",
                 })
             components.append({"type": 14})
 
-        content_parts: list[str] = [f"## {_heading_markdown(heading, username, tweet_url)}"]
+        content_parts: list[str] = [f"### {_heading_markdown(heading, username, tweet_url)}"]
         if post_text:
             content_parts.append(post_text)
         if engagement:
@@ -977,7 +983,7 @@ def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many
         if footer:
             components.append({
                 "type": 10,
-                "content": footer,
+                "content": f"-# {footer}",
             })
 
         return {
@@ -996,6 +1002,8 @@ def build_discord_component_embed(  # ruff: ignore[too-many-parameters, too-many
             quoted_media_items.pop()
         elif media_items:
             media_items.pop()
+        elif quoted_engagement:
+            quoted_engagement = quoted_engagement[: max(0, len(quoted_engagement) - 50)]
         elif quoted_text:
             quoted_text = quoted_text[: max(0, len(quoted_text) - 100)]
         elif post_text:
@@ -1266,6 +1274,7 @@ async def twitter(  # ruff: ignore[too-many-locals]
             "text": str(original_status.get("text") or "").strip(),
             "tweet_url": f"https://x.com/{original_screen_name}/status/{original_status.get('id') or ''}",
             "footer": quoted_footer,
+            "engagement": get_emoji_poop(original_status, html=False),
             "images": original_photos,
             "video": original_video,
         }

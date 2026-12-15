@@ -478,7 +478,7 @@ def test_component_embed_renders_quoted_tweet_with_media() -> None:
     assert any("Reactor (@reactor)" in content for content in contents)
     assert any("Original Artist (@originalartist)" in content for content in contents)
     quoted_content: str = next(content for content in contents if "the original drawing" in content)
-    assert quoted_content.startswith("## [Original Artist (@originalartist)]")
+    assert quoted_content.startswith("### [Original Artist (@originalartist)]")
     assert "\n\nthe original drawing" in quoted_content
 
     galleries = [component for component in components if component.get("type") == 12]
@@ -559,7 +559,9 @@ def test_component_embed_shows_original_tweet_before_reply() -> None:
 
     components = payload["component"]["components"]
     media_index: int = next(index for index, component in enumerate(components) if component.get("type") == 12)
-    footer_index: int = next(index for index, component in enumerate(components) if component.get("content") == footer)
+    footer_index: int = next(
+        index for index, component in enumerate(components) if component.get("content") == f"-# {footer}"
+    )
     quoted_index: int = next(
         index
         for index, component in enumerate(components)
@@ -571,6 +573,41 @@ def test_component_embed_shows_original_tweet_before_reply() -> None:
         if component.get("type") == 10 and "Reactor (@reactor)" in component.get("content", "")
     )
     assert quoted_index < reply_index < media_index < footer_index
+
+
+def test_component_embed_shows_quoted_tweet_engagement() -> None:
+    """The quoted tweet shows its own engagement counts after its text."""
+    quoted: dict[str, Any] = {
+        "author_name": "Original Artist",
+        "username": "originalartist",
+        "text": "the original drawing",
+        "tweet_url": "https://x.com/originalartist/status/456",
+        "footer": "Brazil • Brazil Android App",
+        "engagement": "👁️ 1.4M 💬 17",
+        "images": [],
+        "video": None,
+    }
+    payload: dict[str, Any] = build_discord_component_embed(
+        author_name="Reactor",
+        text="look at this",
+        description="❤️ 10",
+        username="reactor",
+        images=[],
+        video=None,
+        footer="Japan • Japan App Store",
+        tweet_url="https://x.com/reactor/status/123",
+        quoted=quoted,
+    )
+
+    components = payload["component"]["components"]
+    quoted_index: int = next(
+        index
+        for index, component in enumerate(components)
+        if component.get("type") == 10 and "Original Artist (@originalartist)" in component.get("content", "")
+    )
+    quoted_content: str = components[quoted_index]["content"]
+    assert "the original drawing" in quoted_content
+    assert "-# 👁️ 1.4M 💬 17" in quoted_content
 
 
 def test_component_embed_gives_quoted_tweet_its_own_footer() -> None:
@@ -600,10 +637,10 @@ def test_component_embed_gives_quoted_tweet_its_own_footer() -> None:
 
     components = payload["component"]["components"]
     main_footer_index: int = next(
-        index for index, component in enumerate(components) if component.get("content") == main_footer
+        index for index, component in enumerate(components) if component.get("content") == f"-# {main_footer}"
     )
     quoted_footer_index: int = next(
-        index for index, component in enumerate(components) if component.get("content") == quoted_footer
+        index for index, component in enumerate(components) if component.get("content") == f"-# {quoted_footer}"
     )
     quoted_heading_index: int = next(
         index
@@ -616,7 +653,7 @@ def test_component_embed_gives_quoted_tweet_its_own_footer() -> None:
         if component.get("type") == 12
         and any(item["media"]["url"] == "https://example.com/art.jpg" for item in component["items"])
     )
-    assert components[-1] == {"type": 10, "content": main_footer}
+    assert components[-1] == {"type": 10, "content": f"-# {main_footer}"}
     assert quoted_heading_index < quoted_gallery_index < quoted_footer_index < main_footer_index
 
 
@@ -638,6 +675,8 @@ def test_tweet_page_renders_footer_for_quoted_tweet(monkeypatch: pytest.MonkeyPa
                     "id": "456",
                     "text": "original",
                     "created_timestamp": quoted_created,
+                    "views": 1400000,
+                    "replies": 17,
                     "author": {
                         "screen_name": "originaluser",
                         "name": "Original",
@@ -663,7 +702,8 @@ def test_tweet_page_renders_footer_for_quoted_tweet(monkeypatch: pytest.MonkeyPa
     components = get_component_embed(response.text)["component"]["components"]
     texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
     assert any("Japan • Japan App Store" in text for text in texts)
-    assert f"Brazil • Brazil Android App • <t:{quoted_created}:R>" in texts
+    assert f"-# Brazil • Brazil Android App • <t:{quoted_created}:R>" in texts
+    assert any("-# 👁️ 1.4M 💬 17" in text for text in texts)
 
 
 def test_component_embed_links_full_name_without_emoji() -> None:
@@ -680,7 +720,7 @@ def test_component_embed_links_full_name_without_emoji() -> None:
     )
 
     content: str = payload["component"]["components"][0]["content"]
-    assert content == f"## [Some User (@someuser)]({tweet_url})\n\nhello"
+    assert content == f"### [Some User (@someuser)]({tweet_url})\n\nhello"
 
 
 def test_component_embed_keeps_emoji_out_of_link_label() -> None:
@@ -697,7 +737,7 @@ def test_component_embed_keeps_emoji_out_of_link_label() -> None:
     )
 
     content: str = payload["component"]["components"][0]["content"]
-    assert content == f"## Elizabeth.R🥀MERCREW [@Elizabeth000425]({tweet_url})\n\nhello"
+    assert content == f"### Elizabeth.R🥀MERCREW [@Elizabeth000425]({tweet_url})\n\nhello"
 
 
 def test_contains_emoji() -> None:
@@ -747,7 +787,7 @@ def test_component_embed_has_footer_as_last_text_display() -> None:
     )
 
     components: list[dict[str, Any]] = payload["component"]["components"]
-    assert components[-1] == {"type": 10, "content": footer}
+    assert components[-1] == {"type": 10, "content": f"-# {footer}"}
 
 
 def test_tweet_page_renders_footer_in_og_and_component(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -784,8 +824,8 @@ def test_tweet_page_renders_footer_in_og_and_component(monkeypatch: pytest.Monke
     payload: dict[str, Any] = json.loads(script.group(1))
     footer: str = f"Japan • Japan App Store • <t:{created_timestamp}:R>"
     components: list[dict[str, Any]] = payload["component"]["components"]
-    assert components[0]["content"].startswith("## [Some User (@someuser)](https://x.com/someuser/status/123)")
-    assert any(component.get("content") == footer for component in components)
+    assert components[0]["content"].startswith("### [Some User (@someuser)](https://x.com/someuser/status/123)")
+    assert any(component.get("content") == f"-# {footer}" for component in components)
 
 
 def make_photo(url: str) -> dict[str, Any]:
@@ -911,7 +951,7 @@ def test_quote_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, 
     components = get_component_embed(response.text)["component"]["components"]
     texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
     quoted: str = next(text for text in texts if "Original (@originaluser)" in text)
-    assert quoted.startswith("## [Original (@originaluser)]")
+    assert quoted.startswith("### [Original (@originaluser)]")
     assert "\n\noriginal" in quoted
 
 
@@ -959,7 +999,7 @@ def test_reply_tweet_page_shows_original_tweet(monkeypatch: pytest.MonkeyPatch, 
     components = get_component_embed(response.text)["component"]["components"]
     texts: list[str] = [component.get("content", "") for component in components if component.get("type") == 10]
     quoted: str = next(text for text in texts if "Parent User (@parentuser)" in text)
-    assert quoted.startswith("## [Parent User (@parentuser)]")
+    assert quoted.startswith("### [Parent User (@parentuser)]")
     assert "\n\noriginal" in quoted
 
 
