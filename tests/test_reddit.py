@@ -194,6 +194,19 @@ def test_non_discord_ip_redirects_to_reddit() -> None:
     assert response.headers["location"] == "https://www.reddit.com/r/python/comments/abc123"
 
 
+def test_comment_permalink_redirects_to_reddit() -> None:
+    """Comment permalinks redirect instead of 404ing."""
+    with TestClient(app=app) as client:
+        response = client.get(
+            "/r/python/comments/abc123/a-post/comment456/",
+            headers={"x-forwarded-for": "8.8.8.8"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "https://www.reddit.com/r/python/comments/abc123"
+
+
 def test_reddit_embed_omits_twitter_alternate_links(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reddit embeds use generic Open Graph metadata without Twitter links."""
     monkeypatch.setattr(

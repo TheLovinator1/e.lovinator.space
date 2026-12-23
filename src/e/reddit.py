@@ -560,6 +560,7 @@ async def subreddit(
     [
         "/r/{subreddit:str}/comments/{post_id:str}",
         "/r/{subreddit:str}/comments/{post_id:str}/{slug:str}",
+        "/r/{subreddit:str}/comments/{post_id:str}/{slug:str}/{comment_id:str}",
     ],
 )
 async def reddit(
@@ -567,6 +568,7 @@ async def reddit(
     subreddit: Annotated[str, PathParameter()],
     post_id: Annotated[str, PathParameter()],
     slug: Annotated[str, PathParameter()] = "",
+    comment_id: Annotated[str, PathParameter()] = "",
 ) -> Template | Redirect:
     """Serve a Discord Component Embed with Open Graph fallback for Reddit posts.
 
