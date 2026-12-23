@@ -576,15 +576,19 @@ async def reddit(
         A redirect for non-Discord clients or a rendered embed page.
     """
     canonical_url: str = f"https://www.reddit.com/r/{subreddit}/comments/{post_id}"
+    redirect_url: str = canonical_url
+    if slug and comment_id:
+        redirect_url = f"{redirect_url}/{quote(slug, safe='')}/{quote(comment_id, safe='')}"
+
     client_ip: IPv4Address | IPv6Address | None = get_client_ip(request)
     if client_ip is None or not await is_discord_client(client_ip):
-        return Redirect(canonical_url, status_code=302)
+        return Redirect(redirect_url, status_code=302)
 
     try:
         post: dict[str, Any] = await to_thread.run_sync(get_reddit_post, canonical_url, subreddit, post_id)
     except (RuntimeError, ValueError) as exc:
         logger.warning("Failed to fetch Reddit post {}: {}", canonical_url, exc)
-        return Redirect(canonical_url, status_code=302)
+        return Redirect(redirect_url, status_code=302)
 
     images: list[dict[str, Any]]
     video: dict[str, Any] | None

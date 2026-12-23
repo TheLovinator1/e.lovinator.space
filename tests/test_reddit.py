@@ -204,7 +204,10 @@ def test_comment_permalink_redirects_to_reddit() -> None:
         )
 
     assert response.status_code == 302
-    assert response.headers["location"] == "https://www.reddit.com/r/python/comments/abc123"
+    assert (
+        response.headers["location"]
+        == "https://www.reddit.com/r/python/comments/abc123/a-post/comment456"
+    )
 
 
 def test_reddit_embed_omits_twitter_alternate_links(monkeypatch: pytest.MonkeyPatch) -> None:
