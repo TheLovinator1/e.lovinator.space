@@ -10,6 +10,7 @@ from litestar.testing import TestClient
 
 from e.main import app
 from e.reddit import download_reddit_video
+from e.reddit import get_reddit_comment
 from e.reddit import get_reddit_post
 from e.reddit import get_subreddit_about
 from e.reddit import reddit_media
@@ -71,6 +72,51 @@ def test_get_reddit_post_uses_cached_metadata(monkeypatch: pytest.MonkeyPatch, t
     post = get_reddit_post("https://www.reddit.com/r/python/comments/abc123", "python", "abc123")
 
     assert post == {"id": "abc123", "title": "Cached"}
+
+
+def test_get_reddit_comment_uses_oauth_and_caches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A comment is fetched through the OAuth info endpoint once and then cached."""
+    comment = {"id": "comment456", "body": "A comment", "author": "someone", "score": 42}
+    calls: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    class TokenResponse:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, str]:
+            return {"access_token": "token"}
+
+    class InfoResponse:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, Any]:
+            return {"data": {"children": [{"kind": "t1", "data": comment}]}}
+
+    def fake_post(url: str, **kwargs: Any) -> TokenResponse:
+        calls["post"] = (url, kwargs)
+        return TokenResponse()
+
+    def fake_get(url: str, **kwargs: Any) -> InfoResponse:
+        calls["get"] = (url, kwargs)
+        return InfoResponse()
+
+    monkeypatch.setattr("e.reddit.data_dir", lambda: tmp_path)
+    monkeypatch.setenv("REDDIT_REFRESH_TOKEN", "refresh")
+    monkeypatch.setattr("e.reddit.niquests.post", fake_post)
+    monkeypatch.setattr("e.reddit.niquests.get", fake_get)
+
+    assert get_reddit_comment("comment456") == comment
+    assert calls["get"][0] == "https://oauth.reddit.com/api/info"
+    assert calls["get"][1]["params"]["id"] == "t1_comment456"
+    assert calls["get"][1]["headers"]["Authorization"] == "bearer token"
+
+    cache_file = tmp_path / "Reddit" / "Comments" / "comment456.json"
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == comment
+
+    calls.clear()
+    assert get_reddit_comment("comment456") == comment
+    assert calls == {}
 
 
 def test_reddit_media_uses_hosted_progressive_video() -> None:
@@ -200,6 +246,66 @@ def test_comment_permalink_redirects_to_reddit() -> None:
         response = client.get(
             "/r/python/comments/abc123/a-post/comment456/",
             headers={"x-forwarded-for": "8.8.8.8"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 302
+    assert (
+        response.headers["location"]
+        == "https://www.reddit.com/r/python/comments/abc123/a-post/comment456"
+    )
+
+
+def test_comment_permalink_embeds_the_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discord gets an embed for the linked comment instead of its parent post."""
+    monkeypatch.setattr(
+        "e.reddit.get_reddit_comment",
+        lambda *_: {
+            "id": "comment456",
+            "body": "This is the linked comment",
+            "author": "someone",
+            "subreddit": "python",
+            "score": 42,
+        },
+    )
+    monkeypatch.setattr(
+        "e.reddit.get_reddit_post",
+        lambda *_: pytest.fail("the parent post should not be fetched for a comment permalink"),
+    )
+
+    with TestClient(app=app) as client:
+        response = client.get(
+            "/r/python/comments/abc123/a-post/comment456/",
+            headers={"x-forwarded-for": "127.0.0.1"},
+        )
+
+    comment_url = "https://www.reddit.com/r/python/comments/abc123/a-post/comment456"
+    assert response.status_code == 200
+    assert f'<meta property="og:url" content="{comment_url}">' in response.text
+    assert '<meta property="og:title" content="Comment by /u/someone in /r/python">' in response.text
+    assert "This is the linked comment" in response.text
+    assert f"**[Comment by /u/someone in /r/python]({comment_url})**" in response.text
+    assert "42 upvotes" in response.text
+    assert "/u/someone in /r/python • 42 upvotes •" not in response.text
+
+
+def test_comment_permalink_redirects_when_comment_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed comment lookup never falls back to embedding the whole post."""
+
+    def fail(*_args: object) -> None:
+        msg = "comment unavailable"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("e.reddit.get_reddit_comment", fail)
+    monkeypatch.setattr(
+        "e.reddit.get_reddit_post",
+        lambda *_: pytest.fail("the parent post should not be fetched for a comment permalink"),
+    )
+
+    with TestClient(app=app) as client:
+        response = client.get(
+            "/r/python/comments/abc123/a-post/comment456/",
+            headers={"x-forwarded-for": "127.0.0.1"},
             follow_redirects=False,
         )
 

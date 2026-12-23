@@ -47,7 +47,7 @@ _REDDIT_CLIENT_ID = "yH0aTnJEt6qUgGn835B4vg"
 _REDDIT_USER_AGENT = "org.quantumbadger.redreader/1.25.1"
 _SUBREDDIT_NAME_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_]{1,21}")
 _SUBREDDIT_CACHE_TTL: int = 300
-"""Subreddit stats go stale quickly, so refresh the cache after five minutes."""
+"""Subreddit stats and comment scores go stale quickly, so refresh them after five minutes."""
 
 
 def data_dir() -> Path:
@@ -244,6 +244,66 @@ def download_reddit_video(reddit_url: str, subreddit: str, post_id: str) -> Path
         raise RuntimeError(msg)
 
     return output_path
+
+
+def get_reddit_comment(comment_id: str) -> dict[str, Any]:
+    """Read a cached Reddit comment or fetch it from Reddit's OAuth API.
+
+    Returns:
+        The comment's ``data`` object from Reddit's info endpoint.
+
+    Raises:
+        RuntimeError: If Reddit cannot be reached or returns unusable data.
+        ValueError: If the response contains no comment.
+    """
+    cache_file: Path = data_dir() / "Reddit" / "Comments" / f"{comment_id}.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    if cache_file.exists():
+        try:
+            fresh: bool = time.time() - cache_file.stat().st_mtime < _SUBREDDIT_CACHE_TTL
+        except OSError:
+            fresh = False
+        if fresh:
+            logger.info("Reddit comment already downloaded: {}", comment_id)
+            try:
+                cached: Any = json.loads(cache_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                logger.warning("Cached Reddit comment {} was corrupted, re-downloading", comment_id)
+            else:
+                if isinstance(cached, dict):
+                    return cached
+
+    token: str = _reddit_access_token()
+    logger.info("Downloading Reddit comment: {}", comment_id)
+    response: niquests.Response = niquests.get(
+        "https://oauth.reddit.com/api/info",
+        params={"id": f"t1_{comment_id}", "raw_json": "1"},
+        headers={"Authorization": f"bearer {token}", "User-Agent": _REDDIT_USER_AGENT},
+        timeout=15,
+    )
+    response.raise_for_status()
+    try:
+        children: Any = (response.json().get("data") or {}).get("children") or []
+    except ValueError as exc:
+        msg = f"Reddit returned invalid comment JSON for {comment_id}"
+        raise RuntimeError(msg) from exc
+
+    comment: Any = None
+    if isinstance(children, list):
+        for child in children:
+            if (
+                isinstance(child, dict)
+                and child.get("kind") == "t1"
+                and isinstance(child.get("data"), dict)
+            ):
+                comment = child["data"]
+                break
+    if not isinstance(comment, dict):
+        msg = f"Reddit returned no comment data for {comment_id}"
+        raise ValueError(msg)
+
+    cache_file.write_text(json.dumps(comment, ensure_ascii=False, default=str), encoding="utf-8")
+    return comment
 
 
 def get_reddit_post(reddit_url: str, subreddit: str, post_id: str) -> dict[str, Any]:
@@ -556,6 +616,64 @@ async def subreddit(
     return response
 
 
+def _render_reddit_comment(
+    *,
+    comment: dict[str, Any],
+    canonical_url: str,
+    fallback_subreddit: str,
+) -> Template:
+    """Render a Discord Component Embed for a Reddit comment.
+
+    Returns:
+        The rendered comment embed page.
+    """
+    author: str = str(comment.get("author") or "reddit")
+    post_subreddit: str = str(comment.get("subreddit") or fallback_subreddit)
+    upvotes: str = format_count(int(comment.get("score") or comment.get("ups") or 0))
+    body: str = str(comment.get("body") or "").strip()
+    author_url: str = f"https://www.reddit.com/user/{quote(author, safe='')}"
+    subreddit_url: str = f"https://www.reddit.com/r/{quote(post_subreddit, safe='')}"
+    title: str = f"Comment by /u/{author} in /r/{post_subreddit}"
+    footer: str = f"[/u/{author}]({author_url}) in [/r/{post_subreddit}]({subreddit_url}) • {upvotes} upvotes"
+    footer_html: str = (
+        f'<a href="{html.escape(author_url, quote=True)}">/u/{html.escape(author)}</a> in '
+        f'<a href="{html.escape(subreddit_url, quote=True)}">/r/{html.escape(post_subreddit)}</a> • '
+        f"{html.escape(upvotes)} upvotes"
+    )
+    og_description: str = f"/u/{author} in /r/{post_subreddit} • {upvotes} upvotes"
+    if body:
+        og_description = f"{og_description}\n\n{body}"
+
+    component_embed_json: str = build_discord_component_embed(
+        title=title,
+        description=body,
+        canonical_url=canonical_url,
+        images=[],
+        video=None,
+        title_url=canonical_url,
+        footer=footer,
+    )
+    response = Template(
+        template_name="reddit.html",
+        context={
+            "images": [],
+            "video": None,
+            "poster": None,
+            "og_image": None,
+            "og_type": "article",
+            "title": title,
+            "description": og_description,
+            "canonical_url": canonical_url,
+            "author": author,
+            "subreddit": post_subreddit,
+            "footer": footer_html,
+            "discord_component_embed_json": component_embed_json,
+        },
+    )
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return response
+
+
 @get(
     [
         "/r/{subreddit:str}/comments/{post_id:str}",
@@ -583,6 +701,18 @@ async def reddit(
     client_ip: IPv4Address | IPv6Address | None = get_client_ip(request)
     if client_ip is None or not await is_discord_client(client_ip):
         return Redirect(redirect_url, status_code=302)
+
+    if slug and comment_id:
+        try:
+            comment: dict[str, Any] = await to_thread.run_sync(get_reddit_comment, comment_id)
+        except (RuntimeError, ValueError, niquests.RequestException) as exc:
+            logger.warning("Failed to fetch Reddit comment {}: {}", comment_id, exc)
+            return Redirect(redirect_url, status_code=302)
+        return _render_reddit_comment(
+            comment=comment,
+            canonical_url=redirect_url,
+            fallback_subreddit=subreddit,
+        )
 
     try:
         post: dict[str, Any] = await to_thread.run_sync(get_reddit_post, canonical_url, subreddit, post_id)
