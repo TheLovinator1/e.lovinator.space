@@ -36,6 +36,49 @@ def test_reddit_media_uses_hosted_gallery_images() -> None:
     assert poster is None
 
 
+def test_reddit_media_rewrites_gif_previews_to_direct_animated_url() -> None:
+    """Reddit GIF previews are static PNG8; use the original i.redd.it GIF instead."""
+    post: dict[str, Any] = {
+        "preview": {
+            "images": [{
+                "source": {
+                    "url": "https://preview.redd.it/2ldhdg0to9ai1.gif?format=png8&s=abc",
+                    "width": 1160,
+                    "height": 870,
+                },
+            }]
+        },
+    }
+
+    images, video, poster = reddit_media(post)
+
+    assert images == [{"url": "https://i.redd.it/2ldhdg0to9ai1.gif", "width": 1160, "height": 870}]
+    assert video is None
+    assert poster == "https://i.redd.it/2ldhdg0to9ai1.gif"
+
+
+def test_reddit_media_rewrites_gallery_gif_metadata_to_direct_url() -> None:
+    """Animated gallery items should also bypass the static preview derivative."""
+    post: dict[str, Any] = {
+        "gallery_data": {"items": [{"media_id": "first"}]},
+        "media_metadata": {
+            "first": {
+                "s": {
+                    "u": "https://preview.redd.it/example.gif?format=png8&s=abc",
+                    "x": 100,
+                    "y": 80,
+                }
+            }
+        },
+    }
+
+    images, video, poster = reddit_media(post)
+
+    assert images == [{"url": "https://i.redd.it/example.gif", "width": 100, "height": 80}]
+    assert video is None
+    assert poster is None
+
+
 def test_get_reddit_post_uses_configured_gallery_dl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A cache miss obtains post metadata from gallery-dl and saves it to disk."""
     post = {"id": "abc123", "title": "A post"}

@@ -12,6 +12,7 @@ from typing import Annotated
 from typing import Any
 from urllib.parse import quote
 from urllib.parse import urlsplit
+from urllib.parse import urlunsplit
 
 import niquests
 from anyio import to_thread
@@ -61,10 +62,17 @@ def _hosted_url(url: object) -> str | None:
         return None
 
     normalized: str = html.unescape(url)
-    hostname: str | None = urlsplit(normalized).hostname
-    if hostname and (hostname.lower() == "redd.it" or hostname.lower().endswith(".redd.it")):
-        return normalized
-    return None
+    parsed: SplitResult = urlsplit(normalized)
+    hostname: str | None = parsed.hostname
+    if not hostname or (hostname.lower() != "redd.it" and not hostname.lower().endswith(".redd.it")):
+        return None
+
+    # Reddit's preview URLs for GIFs point at a static PNG8 derivative; the
+    # direct i.redd.it URL serves the original animated GIF.
+    if hostname.lower() == "preview.redd.it" and parsed.path.lower().endswith(".gif"):
+        return urlunsplit(("https", "i.redd.it", parsed.path, "", ""))
+
+    return normalized
 
 
 def _safe_https_url(url: object) -> str | None:
