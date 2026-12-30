@@ -284,8 +284,17 @@ def test_long_4k_video_uses_smaller_rendition() -> None:
     assert (width, height) == (1280, 720)
 
 
-def test_short_4k_video_is_capped_at_1080p() -> None:
-    """4K is valid but wasteful; a short clip should still use 1080p, not 4K."""
+def test_short_4k_video_uses_4k() -> None:
+    """A small 4K clip should retain its highest-quality rendition."""
+    url, width, height = select_video_rendition(make_video(duration=1.6))
+
+    assert url.endswith("/3840x2160/4k.mp4?tag=29")
+    assert (width, height) == (3840, 2160)
+    assert not describe_video_quality(make_video(duration=1.6), url, width, height)
+
+
+def test_larger_4k_video_is_capped_at_1080p() -> None:
+    """Larger 4K clips retain the conservative dimension cap."""
     url, width, height = select_video_rendition(make_video(duration=5))
 
     assert url.endswith("/1920x1080/fhd.mp4?tag=29")

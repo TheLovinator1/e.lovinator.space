@@ -510,7 +510,10 @@ _MAX_EMBED_VIDEO_BYTES: int = 100 * 1024 * 1024
 """Largest video Discord reliably embeds. Bigger files fall back to a plain preview."""
 
 _MAX_EMBED_VIDEO_DIMENSION: int = 1920
-"""Largest video dimension Discord reliably plays. 4K uploads work but waste bandwidth."""
+"""Preferred maximum dimension for larger videos."""
+
+_MAX_HIGH_RES_VIDEO_BYTES: int = 10 * 1024 * 1024
+"""Allow higher-resolution renditions when their estimated size is small."""
 
 _MAX_MEDIA_URL_LENGTH: int = 2048
 """Longest URL Discord accepts for an unfurled media item."""
@@ -581,15 +584,16 @@ def select_video_rendition(video: dict[str, Any]) -> tuple[str, int, int]:  # ru
     candidates: list[tuple[str, int, int, float]] = list(renditions.values())
     known_sizes: list[tuple[str, int, int, float]] = [item for item in candidates if item[3] > 0]
 
-    # Prefer the highest resolution that fits, capping 4K renditions (they play fine but
-    # are usually too big for Discord to measure in time).
+    # Small high-resolution videos can be embedded without the usual 4K size penalty.
     if known_sizes:
         within_size_limit: list[tuple[str, int, int, float]] = [
             item for item in known_sizes if item[3] <= _MAX_EMBED_VIDEO_BYTES
         ]
         if within_size_limit:
             playable: list[tuple[str, int, int, float]] = [
-                item for item in within_size_limit if max(item[1], item[2]) <= _MAX_EMBED_VIDEO_DIMENSION
+                item
+                for item in within_size_limit
+                if max(item[1], item[2]) <= _MAX_EMBED_VIDEO_DIMENSION or item[3] <= _MAX_HIGH_RES_VIDEO_BYTES
             ]
             pool: list[tuple[str, int, int, float]] = playable or within_size_limit
             url, width, height, _ = max(pool, key=lambda item: item[1] * item[2])
